@@ -10,10 +10,13 @@ import time
 import pytest
 import requests
 
-# (profile, output tokens per question, chat-template overrides)
+# Qualification expectations, not backend selectors.
+# None leaves output-token accounting to the framework (for example packed reads).
+# (profile, output tokens per question, send chat-template overrides)
 DECISION_EXECUTION_PROFILES = (
     ("sglang", 0, True),
     ("vllm_causal", 1, True),
+    ("vllm_nemotron", None, False),
 )
 
 
@@ -111,6 +114,10 @@ def assert_distribution(values):
 def assert_decision_body(body, model, dialect, *, expected_output_tokens=0):
     assert dialect in ("oai", "systemone")
     assert body["model"] == model
+    usage = body["usage"]
+    assert type(usage["output_tokens"]) is int and usage["output_tokens"] >= 0
+    if expected_output_tokens is not None:
+        assert usage["output_tokens"] == expected_output_tokens
     if dialect == "oai":
         answers = body["answers"]
         assert [answer["name"] for answer in answers] == ["route", "urgent", "severity"]
@@ -135,13 +142,11 @@ def assert_decision_body(body, model, dialect, *, expected_output_tokens=0):
                 math.isfinite(answer["confidence"]) and 0 <= answer["confidence"] <= 1
             )
             assert "label_mass" not in answer and "x_label_mass" not in answer
-        usage = body["usage"]
         assert usage["input_tokens"] > 0
         assert (
             0 <= usage["input_tokens_details"]["cached_tokens"] <= usage["input_tokens"]
         )
         assert usage["input_tokens_details"]["cache_write_tokens"] == 0
-        assert usage["output_tokens"] == expected_output_tokens
         assert usage["output_tokens_details"]["reasoning_tokens"] == 0
         assert usage["total_tokens"] == usage["input_tokens"] + usage["output_tokens"]
     else:
@@ -159,7 +164,6 @@ def assert_decision_body(body, model, dialect, *, expected_output_tokens=0):
             assert severity["type"] == "score"
             assert severity["legend"] == {"0": "Low", "1": "Moderate", "2": "High"}
             assert body["usage"]["input_tokens"] > 0
-            assert body["usage"]["output_tokens"] == expected_output_tokens
             for answer in (route, urgent, severity):
                 if "x_label_mass" in answer:
                     assert (
