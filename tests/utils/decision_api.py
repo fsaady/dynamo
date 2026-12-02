@@ -10,10 +10,12 @@ import time
 import pytest
 import requests
 
-# (profile, output tokens per question, chat-template overrides)
+# Qualification expectations, not backend selectors.
+# (profile, output tokens per question, send chat-template overrides)
 DECISION_EXECUTION_PROFILES = (
     ("sglang", 0, True),
     ("vllm_causal", 1, True),
+    ("vllm_nemotron", 1, False),
 )
 
 
