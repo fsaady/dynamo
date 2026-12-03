@@ -387,7 +387,9 @@ def test_causal_adapter_preserves_explicit_candidate_scoring(
     params._validate_logprobs(installed_model_config)
 
 
-@pytest.mark.parametrize("architecture", ["NemotronForDecision"])
+@pytest.mark.parametrize(
+    "architecture", ["NemotronForDecision", "ClefFlashForJointSchema"]
+)
 def test_native_profile_delegates_validation_and_propagates_errors(
     monkeypatch, architecture
 ):
@@ -402,7 +404,8 @@ def test_native_profile_delegates_validation_and_propagates_errors(
         decisions.qualify_vllm_decision_runtime(runtime, config)
 
 
-def test_nemotron_profile_requires_supported_execution_configuration():
+@pytest.fixture
+def native_configuration():
     config = SimpleNamespace(
         endpoint_types="none",
         systemone_serial=False,
@@ -436,6 +439,13 @@ def test_nemotron_profile_requires_supported_execution_configuration():
         kv_transfer_config=None,
         ec_transfer_config=None,
     )
+    return config, runtime
+
+
+def test_nemotron_profile_requires_supported_execution_configuration(
+    native_configuration,
+):
+    config, runtime = native_configuration
     for max_num_seqs in (1, 4, 64, 1024):
         runtime.scheduler_config.max_num_seqs = max_num_seqs
         decisions.validate_native_decision_config(runtime, config)
@@ -452,3 +462,74 @@ def test_nemotron_profile_requires_supported_execution_configuration():
         with pytest.raises(ValueError, match=reason):
             decisions.validate_native_decision_config(runtime, config)
         setattr(owner, name, original)
+
+
+@pytest.mark.parametrize(
+    "owner,name,invalid,reason",
+    [
+        ("config", "classify_worker", False, "classify-worker"),
+        ("config", "endpoint_types", "chat", "endpoint-types none"),
+        ("config", "systemone_serial", True, "no-systemone-serial"),
+        ("config", "use_vllm_tokenizer", True, "worker-side token input"),
+        ("config", "custom_jinja_template", "override", "no custom chat template"),
+        (
+            "config",
+            "disaggregation_mode",
+            DisaggregationMode.DECODE,
+            "aggregated execution",
+        ),
+        ("model", "runner_type", "generate", "runner=pooling"),
+        ("model", "is_encoder_decoder", True, "no encoder-decoder"),
+        ("model", "is_diffusion", True, "no diffusion"),
+        ("model", "convert_type", "classify", "convert=none"),
+        ("model", "model_impl", "transformers", "native vLLM"),
+        ("model", "model_class_overrides", {"x": "y"}, "no model class overrides"),
+        ("scheduler", "max_num_seqs", 5, "max-num-seqs"),
+        ("scheduler", "max_num_seqs", True, "max-num-seqs"),
+        ("scheduler", "async_scheduling", True, "synchronous scheduling"),
+        ("scheduler", "enable_chunked_prefill", True, "no chunked prefill"),
+        ("scheduler", "long_prefill_token_threshold", 1, "unsplit long prefill"),
+        ("scheduler", "scheduler_cls", "custom.Scheduler", "standard scheduler"),
+        ("cache", "enable_prefix_caching", True, "no prefix caching"),
+        ("parallel", "data_parallel_size", 2, "data-parallel-size=1"),
+        ("runtime", "lora_config", object(), "no LoRA"),
+        ("runtime", "speculative_config", object(), "no speculative decoding"),
+        ("runtime", "kv_transfer_config", object(), "no KV transfer"),
+        ("runtime", "ec_transfer_config", object(), "no encoder transfer"),
+    ],
+)
+def test_clef_profile_requires_supported_pooling_configuration(
+    native_configuration, owner, name, invalid, reason
+):
+    config, runtime = native_configuration
+    config.classify_worker = True
+    runtime.model_config = SimpleNamespace(
+        architecture="ClefFlashForJointSchema",
+        runner_type="pooling",
+        is_encoder_decoder=False,
+        is_diffusion=False,
+        convert_type="none",
+        model_impl="vllm",
+        model_class_overrides={},
+    )
+    runtime.scheduler_config = SimpleNamespace(
+        max_num_seqs=1,
+        async_scheduling=False,
+        enable_chunked_prefill=False,
+        long_prefill_token_threshold=0,
+        scheduler_cls=None,
+    )
+    for capacity in (1, 4):
+        runtime.scheduler_config.max_num_seqs = capacity
+        decisions.validate_native_decision_config(runtime, config)
+    owners = {
+        "config": config,
+        "model": runtime.model_config,
+        "scheduler": runtime.scheduler_config,
+        "cache": runtime.cache_config,
+        "parallel": runtime.parallel_config,
+        "runtime": runtime,
+    }
+    setattr(owners[owner], name, invalid)
+    with pytest.raises(ValueError, match=reason):
+        decisions.validate_native_decision_config(runtime, config)

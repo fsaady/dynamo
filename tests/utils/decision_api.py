@@ -16,6 +16,7 @@ DECISION_EXECUTION_PROFILES = (
     ("sglang", 0, True),
     ("vllm_causal", 1, True),
     ("vllm_nemotron", 1, False),
+    ("vllm_clef", 0, False),
 )
 
 

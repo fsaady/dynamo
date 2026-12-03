@@ -14,7 +14,7 @@ import importlib
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any, AsyncIterator, Final, Optional, cast
+from typing import TYPE_CHECKING, Any, AsyncIterator, Final, Optional, cast
 
 import torch
 from vllm import PoolingParams
@@ -24,7 +24,10 @@ from vllm.inputs import TextPrompt, TokensPrompt
 from dynamo._core import Context
 
 from .args import Config
-from .handlers import EmbeddingWorkerHandler
+from .handlers import EmbeddingWorkerHandler, _translate_vllm_client_errors
+
+if TYPE_CHECKING:
+    from .decision_worker import DecisionWorker
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +63,7 @@ class ClassifyWorkerHandler(EmbeddingWorkerHandler):
             shutdown_event=shutdown_event,
         )
         self.model_config = model_config
+        self._decision_worker: "DecisionWorker | None" = None
         self._default_pooling_task: str | None = None
         logger.info("Classify worker handler initialized")
 
@@ -188,6 +192,15 @@ class ClassifyWorkerHandler(EmbeddingWorkerHandler):
         self, request: dict, context: Context
     ) -> AsyncIterator[dict[str, Any]]:
         """Handle one internal classify or pooling wire request."""
+        # Canonical decisions bypass ordinary classify/pooling request processing.
+        if self._decision_worker is not None:
+            async for chunk in _translate_vllm_client_errors(
+                self._decision_worker.handle(request, context, self.shutdown_event),
+                request,
+                context.id(),
+            ):
+                yield chunk
+            return
         if "encoding_format" in request:
             async for response in self._generate_pooling(request, context):
                 yield response

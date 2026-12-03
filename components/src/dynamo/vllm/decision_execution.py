@@ -120,7 +120,9 @@ def publish_vllm_decision_capability(
     return True
 
 
-_NATIVE_DECISION_ARCHITECTURES = frozenset({"NemotronForDecision"})
+_NATIVE_DECISION_ARCHITECTURES = frozenset(
+    {"NemotronForDecision", "ClefFlashForJointSchema"}
+)
 
 
 def native_decision_model(model):
@@ -129,7 +131,7 @@ def native_decision_model(model):
 
 def validate_native_decision_config(runtime, config):
     model = runtime.model_config
-    checks = (
+    checks: tuple[tuple[str, bool], ...] = (
         ("--endpoint-types none", config.endpoint_types == "none"),
         ("--no-systemone-serial", not config.systemone_serial),
         ("worker-side token input", not config.use_vllm_tokenizer),
@@ -140,7 +142,6 @@ def validate_native_decision_config(runtime, config):
         ("no custom chat template", config.custom_jinja_template is None),
         ("no embedding worker", not config.embedding_worker),
         ("no transcription worker", not config.transcription_worker),
-        ("no classify worker", not config.classify_worker),
         ("no realtime worker", not config.realtime),
         ("no headless worker", not config.headless),
         ("no benchmark mode", not config.benchmark_mode),
@@ -149,13 +150,6 @@ def validate_native_decision_config(runtime, config):
             "aggregated execution",
             config.disaggregation_mode == DisaggregationMode.AGGREGATED,
         ),
-        (
-            "bidirectional attention (is_causal=false)",
-            model.hf_config.is_causal is False,
-        ),
-        ("ar_mode=true", model.hf_config.ar_mode is True),
-        ("runner=generate", model.runner_type == "generate"),
-        ("logprobs-mode=raw_logprobs", model.logprobs_mode == "raw_logprobs"),
         ("data-parallel-size=1", runtime.parallel_config.data_parallel_size == 1),
         ("no prefix caching", not runtime.cache_config.enable_prefix_caching),
         ("no LoRA adapters", runtime.lora_config is None),
@@ -163,6 +157,43 @@ def validate_native_decision_config(runtime, config):
         ("no KV transfer", runtime.kv_transfer_config is None),
         ("no encoder transfer", runtime.ec_transfer_config is None),
     )
+    if model.architecture == "ClefFlashForJointSchema":
+        name = "Clef"
+        scheduler = runtime.scheduler_config
+        checks += (
+            ("--classify-worker", config.classify_worker),
+            ("runner=pooling", model.runner_type == "pooling"),
+            ("no encoder-decoder execution", model.is_encoder_decoder is False),
+            ("no diffusion execution", model.is_diffusion is False),
+            ("convert=none", model.convert_type == "none"),
+            ("native vLLM model implementation", model.model_impl in ("auto", "vllm")),
+            ("no model class overrides", not model.model_class_overrides),
+            (
+                "max-num-seqs between 1 and 4",
+                type(scheduler.max_num_seqs) is int
+                and 1 <= scheduler.max_num_seqs <= 4,
+            ),
+            ("synchronous scheduling", scheduler.async_scheduling is False),
+            ("no chunked prefill", scheduler.enable_chunked_prefill is False),
+            ("unsplit long prefill", scheduler.long_prefill_token_threshold == 0),
+            (
+                "standard scheduler",
+                scheduler.scheduler_cls
+                in (None, "vllm.v1.core.sched.scheduler.Scheduler"),
+            ),
+        )
+    else:
+        name = "Nemotron"
+        checks += (
+            ("no classify worker", not config.classify_worker),
+            (
+                "bidirectional attention (is_causal=false)",
+                model.hf_config.is_causal is False,
+            ),
+            ("ar_mode=true", model.hf_config.ar_mode is True),
+            ("runner=generate", model.runner_type == "generate"),
+            ("logprobs-mode=raw_logprobs", model.logprobs_mode == "raw_logprobs"),
+        )
     for requirement, valid in checks:
         if not valid:
-            raise ValueError(f"Nemotron decision requires {requirement}")
+            raise ValueError(f"{name} decision requires {requirement}")
