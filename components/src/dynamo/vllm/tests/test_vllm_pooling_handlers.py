@@ -12,6 +12,9 @@ import torch
 
 import dynamo.vllm.handlers as base_handlers
 import dynamo.vllm.pooling_handlers as mod
+from dynamo.common.decision import DECISION_WORKER_V1
+from dynamo.llm.exceptions import InvalidArgument
+from dynamo.vllm.decision_worker import DecisionWorker
 
 pytestmark = [
     pytest.mark.pre_merge,
@@ -549,3 +552,35 @@ class TestDefaultTokenizeParams:
 
         assert result is sentinel
         default_params.with_kwargs.assert_called_once_with(truncate_prompt_tokens=8)
+
+
+@pytest.mark.asyncio
+async def test_classify_decision_delegation_rejects_raw_pooling():
+    handler = _make_handler()
+    worker = object.__new__(DecisionWorker)
+    worker.admission = asyncio.Semaphore(1)
+    handler._decision_worker = worker
+    calls = []
+    response = {"decision_result": True}
+
+    async def generate(envelope, context, shutdown):
+        calls.append((envelope, context, shutdown))
+        yield response
+
+    worker.generate = generate
+    payload = {
+        "type": DECISION_WORKER_V1,
+        "request": {},
+        "max_input_tokens": 2048,
+    }
+    context = _make_context()
+    assert [row async for row in handler.generate(payload, context)] == [response]
+    assert calls == [(payload, context, handler.shutdown_event)]
+    for raw in (
+        {"input": "raw classify"},
+        {"input": "raw pooling", "encoding_format": "float"},
+        {"extra_args": {DECISION_WORKER_V1: payload}},
+    ):
+        with pytest.raises(InvalidArgument, match="canonical decision"):
+            _ = [row async for row in handler.generate(raw, context)]
+    handler.engine_client.encode.assert_not_called()

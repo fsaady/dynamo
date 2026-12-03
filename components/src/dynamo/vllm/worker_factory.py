@@ -1733,7 +1733,7 @@ class _WorkerLifecycle:
 
     engine_client: Optional[AsyncLLM] = None
     vllm_config: Optional[VllmConfig] = None
-    handler: Optional[BaseWorkerHandler] = None
+    handler: BaseWorkerHandler | ClassifyWorkerHandler | None = None
     shutdown_event: asyncio.Event | None = None
 
     def __enter__(self) -> "_WorkerLifecycle":
@@ -2395,42 +2395,62 @@ class WorkerFactory:
             _component_gauges,
         ) = self.setup_vllm_engine(config, factory, fpm_worker_id=fpm_worker_id)
 
-        handler = ClassifyWorkerHandler(
-            runtime=runtime,
-            engine=engine_client,
-            config=config,
-            model_config=getattr(vllm_config, "model_config", None),
+        with _WorkerLifecycle(
+            engine_client=engine_client,
+            vllm_config=vllm_config,
             shutdown_event=shutdown_event,
-        )
+        ) as lifecycle:
+            handler = ClassifyWorkerHandler(
+                runtime=runtime,
+                engine=engine_client,
+                config=config,
+                model_config=getattr(vllm_config, "model_config", None),
+                shutdown_event=shutdown_event,
+            )
+            lifecycle.handler = handler
 
-        classify_health_check_payload = VllmEmbeddingHealthCheckPayload(
-            model_name=config.served_model_name or config.model
-        ).to_dict()
+            logger.info("Starting to serve the classify worker endpoint...")
 
-        logger.info("Starting to serve the classify worker endpoint...")
-        try:
+            if native_decision_model(vllm_config.model_config):
+                # Keep the native decision SDK optional for ordinary pooling workers.
+                from .decision_worker import DecisionWorker
+
+                validate_native_decision_config(vllm_config, config)
+                handler._decision_worker = DecisionWorker(engine_client)
+                await handler._decision_worker.initialize(shutdown_event)
+            health_payload = (
+                handler._decision_worker.health_check_payload()
+                if handler._decision_worker is not None
+                else VllmEmbeddingHealthCheckPayload(
+                    model_name=config.served_model_name or config.model
+                ).to_dict()
+            )
             await asyncio.gather(
                 generate_endpoint.serve_endpoint(
                     handler.generate,
                     metrics_labels=[("model", config.model)],
-                    health_check_payload=classify_health_check_payload,
+                    health_check_payload=health_payload,
                 ),
                 self.register_vllm_model(
-                    ModelInput.Text,
-                    ModelType.Classify | ModelType.Pooling,
+                    ModelInput.Tokens if handler._decision_worker else ModelInput.Text,
+                    (
+                        ModelType.Empty
+                        if handler._decision_worker
+                        else ModelType.Classify | ModelType.Pooling
+                    ),
                     generate_endpoint,
                     config,
                     engine_client,
                     vllm_config,
                     worker_type=WorkerType.Aggregated,
                     needs=[],
+                    worker_decision_capabilities=(
+                        handler._decision_worker.capabilities()
+                        if handler._decision_worker is not None
+                        else None
+                    ),
                 ),
             )
-        except Exception as e:
-            logger.error(f"Failed to serve classify worker endpoint: {e}")
-            raise
-        finally:
-            handler.cleanup()
 
     def _maybe_create_failover_metrics(self, config: Config, generate_endpoint):
         """Create + register per-engine failover metrics (shadow mode only).

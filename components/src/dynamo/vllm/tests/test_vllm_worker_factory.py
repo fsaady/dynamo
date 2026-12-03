@@ -1042,17 +1042,30 @@ class TestCreate:
 
 
 @pytest.mark.asyncio
-async def test_classify_worker_registers_classify_and_pooling(
+@pytest.mark.parametrize(
+    "native_active,failure_stage",
+    [
+        (False, None),
+        (False, "handler"),
+        (True, None),
+        (True, "handler"),
+        (True, "decision"),
+        (True, "qualification"),
+        (True, "constructor"),
+    ],
+)
+async def test_classify_worker_registers_correct_surface(
     monkeypatch: pytest.MonkeyPatch,
+    failure_stage: str | None,
+    native_active: bool,
 ) -> None:
     endpoint = Mock()
     endpoint.connection_id.return_value = "worker-1"
     endpoint.serve_endpoint = AsyncMock()
     runtime = Mock()
     runtime.endpoint.return_value = endpoint
-
     engine_client = Mock()
-    vllm_config = Mock(model_config=Mock())
+    vllm_config = Mock(model_config=Mock(), shutdown_timeout=5.0)
     engine_tuple: EngineSetupResult = (
         engine_client,
         vllm_config,
@@ -1061,22 +1074,30 @@ async def test_classify_worker_registers_classify_and_pooling(
         None,
     )
     register_model = AsyncMock()
-    handler = Mock()
+    handler = Mock(_decision_worker=None)
     monkeypatch.setattr(
         "dynamo.vllm.worker_factory.ClassifyWorkerHandler",
-        Mock(return_value=handler),
+        Mock(
+            return_value=handler,
+            side_effect=ValueError("handler setup failed")
+            if failure_stage == "handler"
+            else None,
+        ),
     )
     monkeypatch.setattr(
-        "dynamo.vllm.worker_factory.StatLoggerFactory",
-        Mock(return_value=Mock()),
+        "dynamo.vllm.worker_factory.StatLoggerFactory", Mock(return_value=Mock())
     )
-
-    factory = WorkerFactory(
-        setup_vllm_engine_fn=Mock(return_value=engine_tuple),
-        setup_kv_event_publisher_fn=Mock(),
-        register_vllm_model_fn=register_model,
-        setup_fpm_relay_fn=Mock(),
-        setup_metrics_collection_fn=Mock(),
+    monkeypatch.setattr(
+        "dynamo.vllm.worker_factory.native_decision_model",
+        Mock(return_value=native_active),
+    )
+    validate = Mock(
+        side_effect=ValueError("qualification setup failed")
+        if failure_stage == "qualification"
+        else None
+    )
+    monkeypatch.setattr(
+        "dynamo.vllm.worker_factory.validate_native_decision_config", validate
     )
     config = _make_config(
         classify_worker=True,
@@ -1086,34 +1107,89 @@ async def test_classify_worker_registers_classify_and_pooling(
         served_model_name="model",
         model="model",
     )
+    shutdown_event = asyncio.Event()
     shutdown_endpoints: list = []
 
-    await factory._create_classify_worker(
-        runtime,
-        config,
-        asyncio.Event(),
-        shutdown_endpoints,
-    )
+    async def initialize(event):
+        assert event is shutdown_event
+        register_model.assert_not_awaited()
+        endpoint.serve_endpoint.assert_not_awaited()
+        if failure_stage == "decision":
+            raise ValueError("decision setup failed")
 
+    decision_worker = SimpleNamespace(
+        initialize=AsyncMock(side_effect=initialize),
+        capabilities=Mock(return_value={"max_questions": 64}),
+        health_check_payload=Mock(return_value={"decision_health": True}),
+    )
+    constructor = Mock(
+        return_value=decision_worker,
+        side_effect=ValueError("constructor setup failed")
+        if failure_stage == "constructor"
+        else None,
+    )
+    monkeypatch.setattr("dynamo.vllm.decision_worker.DecisionWorker", constructor)
+    factory = WorkerFactory(
+        setup_vllm_engine_fn=Mock(return_value=engine_tuple),
+        setup_kv_event_publisher_fn=Mock(),
+        register_vllm_model_fn=register_model,
+        setup_fpm_relay_fn=Mock(),
+        setup_metrics_collection_fn=Mock(),
+    )
+    if failure_stage is not None:
+        with pytest.raises(ValueError, match=f"{failure_stage} setup failed"):
+            await factory._create_classify_worker(
+                runtime, config, shutdown_event, shutdown_endpoints
+            )
+        engine_client.shutdown.assert_called_once_with(timeout=5.0)
+        assert shutdown_event.is_set()
+        register_model.assert_not_awaited()
+        endpoint.serve_endpoint.assert_not_awaited()
+        if failure_stage == "decision":
+            constructor.assert_called_once_with(engine_client)
+            decision_worker.initialize.assert_awaited_once_with(shutdown_event)
+            handler.cleanup.assert_called_once()
+        elif failure_stage == "constructor":
+            constructor.assert_called_once_with(engine_client)
+            decision_worker.initialize.assert_not_awaited()
+            handler.cleanup.assert_called_once()
+        else:
+            constructor.assert_not_called()
+        return
+
+    await factory._create_classify_worker(
+        runtime, config, shutdown_event, shutdown_endpoints
+    )
+    if native_active:
+        validate.assert_called_once_with(vllm_config, config)
+        constructor.assert_called_once_with(engine_client)
+        decision_worker.initialize.assert_awaited_once_with(shutdown_event)
+        assert endpoint.serve_endpoint.await_args.kwargs["health_check_payload"] == {
+            "decision_health": True
+        }
+    else:
+        validate.assert_not_called()
+        constructor.assert_not_called()
     register_model.assert_awaited_once()
     register_args = register_model.await_args.args
     registered_model_type = register_args[1]
-    assert register_args[0] == ModelInput.Text
-    assert registered_model_type.supports_classify()
-    assert registered_model_type.supports_pooling()
+    assert register_args[0] == (ModelInput.Tokens if native_active else ModelInput.Text)
+    if native_active:
+        assert registered_model_type == ModelType.Empty
+    else:
+        assert registered_model_type.supports_classify()
+        assert registered_model_type.supports_pooling()
     assert not registered_model_type.supports_embedding()
-    assert register_args[2:] == (
-        endpoint,
-        config,
-        engine_client,
-        vllm_config,
+    assert register_args[2:] == (endpoint, config, engine_client, vllm_config)
+    kwargs = dict(register_model.await_args.kwargs)
+    assert kwargs.pop("worker_decision_capabilities", None) == (
+        {"max_questions": 64} if native_active else None
     )
-    assert register_model.await_args.kwargs == {
-        "worker_type": WorkerType.Aggregated,
-        "needs": [],
-    }
+    assert kwargs == {"worker_type": WorkerType.Aggregated, "needs": []}
     assert shutdown_endpoints == [endpoint]
     handler.cleanup.assert_called_once()
+    engine_client.shutdown.assert_called_once_with(timeout=5.0)
+    assert shutdown_event.is_set()
 
 
 @pytest.mark.asyncio
