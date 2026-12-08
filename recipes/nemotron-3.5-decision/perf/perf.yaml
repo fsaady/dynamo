@@ -1,0 +1,95 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Create nemotron-decision-aiperf-config from payload_q8_c4.j2 before running.
+# Select INFERENCE_URL, TOKENIZER, and a fresh ARTIFACT_DIR for your target.
+
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nemotron-decision-aiperf
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 2400
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: aiperf
+          image: nvcr.io/nvidia/ai-dynamo/aiperf:0.13.0
+          imagePullPolicy: IfNotPresent
+          command:
+            - aiperf
+          args:
+            - profile
+            - --model
+            - $(TARGET_MODEL)
+            - --url
+            - $(INFERENCE_URL)
+            - --endpoint-type
+            - template
+            - --custom-endpoint
+            - /v1/systemone
+            - --extra-inputs
+            - '{"payload_template": "/etc/aiperf/payload_q8_c4.j2", "response_field": "join('' '', values(answers)[*].choice)"}'
+            - --synthetic-input-tokens-mean
+            - '4096'
+            - --synthetic-input-tokens-stddev
+            - '0'
+            - --num-dataset-entries
+            - '256'
+            - --tokenizer
+            - $(TOKENIZER)
+            - --concurrency
+            - $(CONCURRENCY)
+            - --warmup-request-count
+            - '64'
+            - --request-count
+            - '512'
+            - --request-timeout-seconds
+            - '3600'
+            - --random-seed
+            - '42'
+            - --workers-max
+            - '16'
+            - --no-gpu-telemetry
+            - --export-level
+            - raw
+            - --artifact-dir
+            - $(ARTIFACT_DIR)
+            - --ui
+            - none
+          env:
+            - name: TARGET_MODEL
+              value: nemotron-decision
+            - name: TOKENIZER
+              value: /shared-model-cache/hub/models--nvidia--NVIDIA-Nemotron-3.5-Decision-8B-NVFP4/snapshots/fda71a01f2ad295a781827a01caa99120b441654
+            - name: INFERENCE_URL
+              value: http://nemotron-decision-vllm-gb300-agg-frontend:8000
+            - name: CONCURRENCY
+              value: '64'
+            - name: ARTIFACT_DIR
+              value: /shared-model-cache/aiperf-artifacts/nemotron-decision/gb300-nvfp4-packed
+            - name: HF_HOME
+              value: /shared-model-cache
+            - name: HF_HUB_OFFLINE
+              value: '1'
+            - name: TRANSFORMERS_OFFLINE
+              value: '1'
+          resources:
+            requests:
+              cpu: '16'
+              memory: 128Gi
+          volumeMounts:
+            - name: shared-model-cache
+              mountPath: /shared-model-cache
+            - name: aiperf-config
+              mountPath: /etc/aiperf
+              readOnly: true
+      volumes:
+        - name: shared-model-cache
+          persistentVolumeClaim:
+            claimName: shared-model-cache
+        - name: aiperf-config
+          configMap:
+            name: nemotron-decision-aiperf-config

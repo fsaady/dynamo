@@ -1,0 +1,105 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+id: nemotron-3-5-decision
+title: Nemotron 3.5 Decision 8B
+page: pages/recipes/model-recipes/nemotron-3-5-decision.mdx
+provider: nvidia
+model:
+  name: NVIDIA-Nemotron-3.5-Decision-8B
+  hf_id: nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4
+  precision: NVFP4 or BF16
+status: experimental
+maintainer: null
+targets:
+- id: vllm-agg-gb300-nvfp4
+  recommended: false
+  badge: functional
+  hardware:
+    gpu: GB300
+    count: 1
+  runtime:
+    framework: vllm
+    image: nvcr.io/nvstaging/nim/dynamo-nemotron-decision:1.8.0-request-packing-20261208-01@sha256:88cc6c0b408ea0e0bad4d02da96abe013101145f4e0c4accb894bfaaf37fc705
+  topology: aggregated
+  techniques:
+  - nvfp4
+  - packed-questions
+  - worker-decision-scoring
+  - per-request-packing
+  workload:
+    type: decision
+    traffic: Synthetic 4096-token state, eight four-choice questions, concurrency 64
+  deploy:
+    asset: recipes/nemotron-3.5-decision/vllm/agg-gb300-nvfp4/deploy.yaml
+  benchmark:
+    tool: aiperf
+    asset: recipes/nemotron-3.5-decision/perf/perf.yaml
+  expected_performance:
+    available: true
+    summary: 'Dynamo 1.8.0 reference at concurrency 64: 214.39 questions/s packed and 39.93 unpacked;
+      one GPU, 4096-token state, eight questions/request. Final release image requalification is pending.'
+- id: vllm-agg-rtx6000-pro-nvfp4
+  recommended: false
+  badge: functional
+  hardware:
+    gpu: RTX PRO 6000 Blackwell Server Edition
+    count: 1
+  runtime:
+    framework: vllm
+    image: nvcr.io/nvstaging/nim/dynamo-nemotron-decision:1.8.0-request-packing-20261208-01@sha256:88cc6c0b408ea0e0bad4d02da96abe013101145f4e0c4accb894bfaaf37fc705
+  topology: aggregated
+  techniques:
+  - nvfp4
+  - packed-questions
+  - worker-decision-scoring
+  - per-request-packing
+  workload:
+    type: decision
+    traffic: Synthetic 4096-token state, eight four-choice questions, concurrency 64
+  deploy:
+    asset: recipes/nemotron-3.5-decision/vllm/agg-rtx6000-pro-nvfp4/deploy.yaml
+  benchmark:
+    tool: aiperf
+    asset: recipes/nemotron-3.5-decision/perf/perf.yaml
+  expected_performance:
+    available: true
+    summary: 'Dynamo 1.8.0 reference at concurrency 64: 43.27 questions/s packed and 6.58 unpacked; one
+      GPU, 4096-token state, eight questions/request. Final release image requalification is pending.
+      Software thermal throttling was observed.'
+- id: vllm-agg-h100-bf16
+  recommended: false
+  badge: functional
+  hardware:
+    gpu: H100
+    count: 1
+  runtime:
+    framework: vllm
+    image: nvcr.io/nvstaging/nim/dynamo-nemotron-decision:1.8.0-request-packing-20261208-01@sha256:88cc6c0b408ea0e0bad4d02da96abe013101145f4e0c4accb894bfaaf37fc705
+  topology: aggregated
+  techniques:
+  - bf16
+  - packed-questions
+  - worker-decision-scoring
+  - per-request-packing
+  workload:
+    type: decision
+    traffic: Synthetic 4096-token state, eight four-choice questions, concurrency 64
+  deploy:
+    asset: recipes/nemotron-3.5-decision/vllm/agg-h100-bf16/deploy.yaml
+  benchmark:
+    tool: aiperf
+    asset: recipes/nemotron-3.5-decision/perf/perf.yaml
+  expected_performance:
+    available: true
+    summary: 'Dynamo 1.8.0 reference at concurrency 64: 56.29 questions/s packed and 8.78 unpacked; one
+      GPU, 4096-token state, eight questions/request. Final release image requalification is pending.'
+related_benchmarks: []
+gaps:
+- A public release image is pending; the pinned private build includes deferred per-request forwarding.
+- The portable manifests require qualification with the final release images and cluster overlays.
+- The RTX PRO 6000 serving configuration was exercised outside Kubernetes; its DGD requires target-cluster
+  validation.
+- Published performance characterizes a Dynamo 1.8.0 reference build; repeat measurements with the final
+  public images.
+- Maintainer not assigned.
