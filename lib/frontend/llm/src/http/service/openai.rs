@@ -3382,10 +3382,9 @@ pub(super) async fn read_json_request_body(
     axum::body::to_bytes(body, get_body_limit())
         .await
         .map_err(|error| {
-            // `to_bytes` wraps an oversized-body failure in its error source
-            // rather than returning `LengthLimitError` directly.
-            if std::error::Error::source(&error)
-                .is_some_and(|source| source.is::<LengthLimitError>())
+            // Decompression can add another wrapper to the body-limit error.
+            if std::iter::successors(std::error::Error::source(&error), |cause| cause.source())
+                .any(|cause| cause.is::<LengthLimitError>())
             {
                 payload_too_large_error()
             } else {
@@ -12686,6 +12685,30 @@ mod tests {
             Ok(stream) => Some(stream.collect().await),
             Err(_) => None,
         }
+    }
+
+    #[tokio::test]
+    async fn chat_precommit_returns_bad_gateway_for_malformed_worker_payload() {
+        let mut event = Annotated::<NvCreateChatCompletionStreamResponse>::from_error(
+            "invalid worker response payload",
+        );
+        event.error = Some(
+            DynamoError::builder()
+                .class(ErrorClass::BackendProtocol)
+                .message("invalid worker response payload")
+                .build(),
+        );
+        let Err(error) = check_chat_stream_for_backend_error_info(
+            futures::stream::iter([event]),
+            BackendErrorCheck::UntilFirstEvent,
+        )
+        .await
+        else {
+            panic!("a malformed worker frame must fail before HTTP headers are sent");
+        };
+        let (status, body) = backend_error_response(error, false);
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(body.message, "Bad gateway");
     }
 
     /// A chat response can open with a role alone and with tokens a parser withholds. An

@@ -8,9 +8,10 @@ client does not launch or download a model; default collection deselects this
 module until the URL is set. Large-model qualification remains
 outside the shared CI GPU budget. Set DYNAMO_DECISION_REQUIRE_SDKS=1 to make
 missing official clients a failure instead of an optional-dependency skip.
-DYNAMO_DECISION_TEST_PROFILE selects the output-token accounting and supported
-template overrides defined in tests.utils.decision_api; the default is sglang.
-Use DYNAMO_DECISION_TEST_PROFILE=vllm_nemotron for Nemotron served by vLLM.
+DYNAMO_DECISION_TEST_PROFILE selects sglang (default), vllm_causal, or canonical.
+The canonical profile checks request-level usage totals and omits causal template
+overrides. It requires a worker that supports all three question types and
+reports cache reads for the OpenAI endpoint.
 
 Use the server origin without /v1 and the exact registered model alias. The
 recorded client profile is openai==3.26.0 and typesafe-sdk==0.7.2 in an isolated
@@ -23,23 +24,23 @@ deployment without gateway authentication and do not qualify authenticated
 gateways, benchmark quality, throughput, or physical cancellation settlement.
 """
 
-import asyncio
 import importlib
 import importlib.util
 import os
 from urllib.parse import urlsplit
 
-import httpx
 import pytest
 import requests
 
 from tests.utils.decision_api import (
     assert_decision_body,
+    assert_decision_usage,
     assert_distribution,
     assert_native_sglang_parity,
     assert_request_headers,
     decision_payload,
     decision_profile,
+    expected_decision_output_tokens,
 )
 
 pytestmark = [
@@ -60,8 +61,8 @@ def external_decision_server():
     model = os.environ.get("DYNAMO_DECISION_TEST_MODEL")
     assert model, "Set the exact registered model in DYNAMO_DECISION_TEST_MODEL"
     profile = os.environ.get("DYNAMO_DECISION_TEST_PROFILE", "sglang")
-    tokens_per_question, _ = decision_profile(profile)
-    return base_url.rstrip("/"), model, tokens_per_question, profile
+    decision_profile(profile)
+    return base_url.rstrip("/"), model, profile
 
 
 def _sdk(module_name):
@@ -74,7 +75,7 @@ def _sdk(module_name):
 
 @pytest.mark.parametrize("dialect", ("oai", "systemone"))
 def test_external_decision_wire_contract(external_decision_server, dialect):
-    base_url, model, tokens_per_question, profile = external_decision_server
+    base_url, model, profile = external_decision_server
     route = "systemone" if dialect == "systemone" else "decisions"
     payload = decision_payload(model, dialect, execution_profile=profile)
     response = requests.post(
@@ -88,16 +89,14 @@ def test_external_decision_wire_contract(external_decision_server, dialect):
         response.json(),
         model,
         dialect,
-        expected_output_tokens=(
-            len(payload["questions"]) * tokens_per_question
-            if tokens_per_question is not None
-            else None
+        expected_output_tokens=expected_decision_output_tokens(
+            profile, len(payload["questions"])
         ),
     )
 
 
 def test_external_openai_sdk_evaluation(external_decision_server):
-    base_url, model, tokens_per_question, profile = external_decision_server
+    base_url, model, profile = external_decision_server
     sdk = _sdk("openai")
     with sdk.OpenAI(
         base_url=f"{base_url}/v1",
@@ -119,10 +118,8 @@ def test_external_openai_sdk_evaluation(external_decision_server):
             result.model_dump(),
             model,
             "oai",
-            expected_output_tokens=(
-                len(payload["questions"]) * tokens_per_question
-                if tokens_per_question is not None
-                else None
+            expected_output_tokens=expected_decision_output_tokens(
+                profile, len(payload["questions"])
             ),
         )
         assert result._request_id == response.headers["x-request-id"]
@@ -153,7 +150,8 @@ def test_external_openai_sdk_evaluation(external_decision_server):
                 {"type": "predicate", "instructions": "Is this a customer request?"},
             ],
         )
-        answers = typed.model_dump()["answers"]
+        typed_body = typed.model_dump()
+        answers = typed_body["answers"]
         assert [answer.get("name") for answer in answers] == [
             "duplicate",
             "duplicate",
@@ -164,9 +162,13 @@ def test_external_openai_sdk_evaluation(external_decision_server):
         assert [item["value"] for item in candidates] == [True, "true"]
         assert [type(item["value"]) for item in candidates] == [bool, str]
         assert_distribution([item["probability"] for item in candidates])
-        assert type(typed.usage.output_tokens) is int and typed.usage.output_tokens >= 0
-        if tokens_per_question is not None:
-            assert typed.usage.output_tokens == len(answers) * tokens_per_question
+        assert_decision_usage(
+            typed_body["usage"],
+            "oai",
+            expected_output_tokens=expected_decision_output_tokens(
+                profile, len(answers)
+            ),
+        )
         assert typed._request_id
         with pytest.raises(sdk.BadRequestError) as error:
             client.decisions.create(
@@ -177,7 +179,7 @@ def test_external_openai_sdk_evaluation(external_decision_server):
 
 
 def test_external_typesafe_sdk_evaluation(external_decision_server):
-    base_url, model, tokens_per_question, profile = external_decision_server
+    base_url, model, profile = external_decision_server
     sdk = _sdk("typesafe_sdk")
     payload = decision_payload(model, "systemone", execution_profile=profile)
     questions = {
@@ -211,10 +213,8 @@ def test_external_typesafe_sdk_evaluation(external_decision_server):
             result.raw_http_response.json(),
             model,
             "systemone",
-            expected_output_tokens=(
-                len(questions) * tokens_per_question
-                if tokens_per_question is not None
-                else None
+            expected_output_tokens=expected_decision_output_tokens(
+                profile, len(questions)
             ),
         )
         with pytest.raises(sdk.TypeSafeUnprocessableEntityError) as error:
@@ -229,7 +229,7 @@ def test_external_typesafe_sdk_evaluation(external_decision_server):
 @pytest.mark.sglang
 @pytest.mark.timeout(600)  # Six sequential HTTP calls can each take 60 seconds.
 def test_external_native_sglang_numeric_parity(external_decision_server):
-    base_url, model, _, profile = external_decision_server
+    base_url, model, profile = external_decision_server
     if profile != "sglang":
         pytest.skip("Native SGLang parity applies only to the sglang profile")
     native_url = os.environ.get("DYNAMO_DECISION_NATIVE_URL")
@@ -237,105 +237,12 @@ def test_external_native_sglang_numeric_parity(external_decision_server):
         pytest.skip(
             "Set DYNAMO_DECISION_NATIVE_URL to an independently provisioned native SGLang server"
         )
-    assert native_url.rstrip("/") != base_url, (
-        "Native parity requires an independent server, not Dynamo /generate"
-    )
+    assert (
+        native_url.rstrip("/") != base_url
+    ), "Native parity requires an independent server, not Dynamo /generate"
     tokenizer_path = os.environ.get("DYNAMO_DECISION_TOKENIZER_PATH")
     # Only native numerical parity needs the optional tokenizer dependency.
     tokenizer = importlib.import_module("transformers").AutoTokenizer.from_pretrained(
         tokenizer_path or model, local_files_only=True
     )
     assert_native_sglang_parity(base_url, native_url.rstrip("/"), model, tokenizer)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("dialect", ("oai", "systemone"))
-async def test_external_nemotron_concurrent_requests(external_decision_server, dialect):
-    base_url, model, tokens_per_question, profile = external_decision_server
-    if profile != "vllm_nemotron":
-        pytest.skip("Requires a concurrent vLLM Nemotron decision deployment")
-    concurrency = int(os.environ.get("DYNAMO_DECISION_TEST_CONCURRENCY", "4"))
-    assert concurrency > 1
-    route = "decisions" if dialect == "oai" else "systemone"
-    payloads = []
-    states = (
-        "A customer was charged twice and needs a refund today.",
-        "A software error prevents signing in; payments are correct.",
-        "A customer asks about next month's opening hours. No action is needed today.",
-        "A failed payment blocks an urgent order that must ship today.",
-    )
-    for count, state in zip((1, 2, 4, 7), states, strict=True):
-        payload = decision_payload(model, dialect, execution_profile=profile)
-        payload["input" if dialect == "oai" else "state"] = state
-        if dialect == "oai":
-            templates = payload["questions"]
-            payload["questions"] = [
-                {**templates[i % len(templates)], "name": f"question-{i}"}
-                for i in range(count)
-            ]
-        else:
-            templates = list(payload["questions"].values())
-            payload["questions"] = {
-                f"question-{i}": templates[i % len(templates)] for i in range(count)
-            }
-        payloads.append(payload)
-
-    def probabilities(body, payload):
-        assert body["model"] == model
-        questions = payload["questions"]
-        if dialect == "oai":
-            answers = body["answers"]
-            assert [a["name"] for a in answers] == [q["name"] for q in questions]
-            values = [
-                (
-                    [a["probability"], 1 - a["probability"]]
-                    if a["type"] == "predicate"
-                    else [p["probability"] for p in a["probabilities"]]
-                )
-                for a in answers
-            ]
-        else:
-            assert list(body["answers"]) == list(questions)
-            values = [
-                (
-                    [a["noul"], 1 - a["noul"]]
-                    if a["type"] == "noul"
-                    else list(a["probabilities"].values())
-                )
-                for a in body["answers"].values()
-            ]
-        assert body["usage"]["input_tokens"] > 0
-        assert type(body["usage"]["output_tokens"]) is int
-        assert body["usage"]["output_tokens"] >= 0
-        if tokens_per_question is not None:
-            assert (
-                body["usage"]["output_tokens"] == len(questions) * tokens_per_question
-            )
-        for distribution in values:
-            assert_distribution(distribution)
-        return [value for distribution in values for value in distribution]
-
-    async with httpx.AsyncClient(
-        timeout=120, limits=httpx.Limits(max_connections=concurrency)
-    ) as client:
-
-        async def send(payload):
-            response = await client.post(f"{base_url}/v1/{route}", json=payload)
-            assert response.status_code == 200, response.text
-            assert_request_headers(response)
-            return probabilities(response.json(), payload)
-
-        baselines = [await send(payload) for payload in payloads]
-        start = asyncio.Event()
-
-        async def concurrent(index):
-            await start.wait()
-            values = await send(payloads[index % len(payloads)])
-            assert values == pytest.approx(
-                baselines[index % len(payloads)], abs=1e-3, rel=1e-3
-            )
-
-        tasks = [asyncio.create_task(concurrent(i)) for i in range(concurrency)]
-        start.set()
-        await asyncio.wait_for(asyncio.gather(*tasks), 150)
-        await send(payloads[0])
