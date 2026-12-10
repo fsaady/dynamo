@@ -88,7 +88,8 @@ spec:
             - name: shared-model-cache
               mountPath: /shared-model-cache
             - name: aiperf-config
-              mountPath: /etc/aiperf
+              mountPath: /etc/aiperf/payload_q8_c4.j2
+              subPath: payload_q8_c4.j2
               readOnly: true
       volumes:
         - name: shared-model-cache

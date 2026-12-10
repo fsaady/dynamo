@@ -225,6 +225,9 @@ kubectl wait -n "$NAMESPACE" --for=condition=complete \
 kubectl logs -n "$NAMESPACE" job/nemotron-decision-aiperf
 ```
 
+Recreate the benchmark Job after changing the template so it mounts the updated
+ConfigMap.
+
 Inspect the exported summary for errors before comparing runs. With eight
 successful answers per request, **questions/s = successful requests/s × 8**.
 The benchmark extracts choice labels for AIPerf's response parsing. Their text
