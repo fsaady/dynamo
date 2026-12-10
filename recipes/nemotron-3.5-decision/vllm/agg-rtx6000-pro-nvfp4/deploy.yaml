@@ -8,7 +8,7 @@
 apiVersion: nvidia.com/v1beta1
 kind: DynamoGraphDeployment
 metadata:
-  name: nemotron-decision-vllm-rtx6000-pro-agg
+  name: nemotron-decision-vllm-rtx6k-agg
 spec:
   backendFramework: vllm
   components:
