@@ -224,8 +224,7 @@ kubectl wait -n "$NAMESPACE" --for=condition=complete \
 kubectl logs -n "$NAMESPACE" job/nemotron-decision-aiperf
 ```
 
-Recreate the benchmark Job after changing the template so it mounts the updated
-ConfigMap.
+After editing the template, reapply the ConfigMap and recreate the benchmark Job.
 
 Inspect the exported summary for errors before comparing runs. With eight
 successful answers per request, **questions/s = successful requests/s × 8**.
@@ -334,43 +333,27 @@ completed benchmark Job before recreating it because Job specs are immutable.
 
 The table reports **measured reference performance**, using Dynamo `1.8.0`,
 vLLM `0.35.0rc1.dev154+g27fe0d9d6`, and AIPerf `0.13.0`. Each point used one GPU,
-one aggregated worker (TP1), concurrency **64**, a **4096-token state**, **eight
-four-choice questions** per request, **64 warmups**, and **512 measured requests**.
-All 512 measured requests succeeded at every point. Batch-invariant mode and
-prefix caching were disabled. The current pins retain the measured weight files.
-These measurements predate the current metadata revisions.
-
-Latency is for the complete eight-question HTTP request. With one GPU per
-worker, questions/s/GPU equals questions/s. Chat-style output-token throughput,
-per-user decode speed, and time to first generated token do not describe this
-classification workload. The table uses question throughput and full-request
-latency.
+one aggregated worker (TP1), concurrency **64**, a **4096-token state**, **8 × 4-choice questions**
+per request, **64 warmups**, and **512 measured requests**.
+All 512 measured requests succeeded at every point.
 
 <table className="dynamo-variant-table">
 <thead>
-<tr><th>GPU</th><th>Precision</th><th>Packing</th><th>Questions/s/GPU</th><th>Request P50 (s)</th><th>P90 (s)</th><th>P99 (s)</th></tr>
+<tr><th>GPU</th><th>Precision</th><th>Packing</th><th>Questions/s/GPU</th></tr>
 </thead>
 <tbody>
-<tr data-highlight-sku="gb300"><td>GB300</td><td>NVFP4</td><td>Packed</td><td>214.39</td><td>2.06</td><td>3.65</td><td>4.99</td></tr>
-<tr data-highlight-sku="gb300"><td>GB300</td><td>NVFP4</td><td>Unpacked</td><td>39.93</td><td>12.66</td><td>12.71</td><td>13.44</td></tr>
-<tr data-highlight-sku="rtx6000-pro"><td>RTX PRO 6000</td><td>NVFP4</td><td>Packed</td><td>43.27</td><td>12.10</td><td>12.42</td><td>12.48</td></tr>
-<tr data-highlight-sku="rtx6000-pro"><td>RTX PRO 6000</td><td>NVFP4</td><td>Unpacked</td><td>6.58</td><td>77.50</td><td>77.63</td><td>82.10</td></tr>
-<tr data-highlight-sku="h100"><td>H100</td><td>BF16</td><td>Packed</td><td>56.29</td><td>8.90</td><td>8.93</td><td>11.91</td></tr>
-<tr data-highlight-sku="h100"><td>H100</td><td>BF16</td><td>Unpacked</td><td>8.78</td><td>58.06</td><td>58.14</td><td>61.56</td></tr>
+<tr data-highlight-sku="gb300"><td>GB300</td><td>NVFP4</td><td>Packed</td><td>214.39</td></tr>
+<tr data-highlight-sku="gb300"><td>GB300</td><td>NVFP4</td><td>Unpacked</td><td>39.93</td></tr>
+<tr data-highlight-sku="rtx6000-pro"><td>RTX PRO 6000</td><td>NVFP4</td><td>Packed</td><td>43.27</td></tr>
+<tr data-highlight-sku="rtx6000-pro"><td>RTX PRO 6000</td><td>NVFP4</td><td>Unpacked</td><td>6.58</td></tr>
+<tr data-highlight-sku="h100"><td>H100</td><td>BF16</td><td>Packed</td><td>56.29</td></tr>
+<tr data-highlight-sku="h100"><td>H100</td><td>BF16</td><td>Unpacked</td><td>8.78</td></tr>
 </tbody>
 </table>
 
-RTX PRO 6000 results were measured with software thermal throttling.
-
-These runs selected the attention layout per request using the same
-architecture-specific builds now referenced by the pinned image index. The
-benchmark Job uses that feature as well. The final public runtime images are
-still pending. Repeat measurements when changing the runtime image.
 
 ## Notes
 
-- See [Packed and Unpacked Questions](#packed-and-unpacked-questions) for serving
-  defaults and per-request overrides.
 - The native worker uses `--endpoint-types none`, disables prefix caching, and
   requires `--logprobs-mode raw_logprobs`. Only aggregated execution is supported.
 - The worker command uses `env -u DYN_FORWARDPASS_METRIC_PORT python3` alongside
