@@ -103,8 +103,8 @@ populates both pinned checkpoint revisions:
 
 | Precision | Hugging Face Repository | Revision |
 | --- | --- | --- |
-| NVFP4 | `nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4` | `fda71a01f2ad295a781827a01caa99120b441654` |
-| BF16 | `nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16` | `3a7b3ee377b08ac8e57e2282dec2e76470e9352d` |
+| NVFP4 | `nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4` | `03bc2f39311ecac1e7d6d519a0cc2e3136371203` |
+| BF16 | `nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16` | `c335fa3a3bdd713ada7e8db0926be2b85e398682` |
 
 ```bash
 kubectl apply -n "$NAMESPACE" \
@@ -332,7 +332,8 @@ vLLM `0.35.0rc1.dev154+g27fe0d9d6`, and AIPerf `0.13.0`. Each point used one GPU
 one aggregated worker (TP1), concurrency **64**, a **4096-token state**, **eight
 four-choice questions** per request, **64 warmups**, and **512 measured requests**.
 All 512 measured requests succeeded at every point. Batch-invariant mode and
-prefix caching were disabled. The checkpoints match the pinned revisions above.
+prefix caching were disabled. The current pins retain the measured weight files.
+These measurements predate the current metadata revisions.
 
 Latency is for the complete eight-question HTTP request. With one GPU per
 worker, questions/s/GPU equals questions/s. Chat-style output-token throughput,

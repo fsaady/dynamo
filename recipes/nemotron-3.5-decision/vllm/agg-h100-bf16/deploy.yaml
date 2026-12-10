@@ -93,8 +93,6 @@ spec:
                 - '1'
                 - --max-num-seqs
                 - '1024'
-                - --max-model-len
-                - '131073'
                 - --gpu-memory-utilization
                 - '0.85'
                 - --seed
@@ -103,7 +101,7 @@ spec:
                 - '131072'
               env:
                 - name: MODEL_NAME
-                  value: /shared-model-cache/hub/models--nvidia--NVIDIA-Nemotron-3.5-Decision-8B-BF16/snapshots/3a7b3ee377b08ac8e57e2282dec2e76470e9352d
+                  value: /shared-model-cache/hub/models--nvidia--NVIDIA-Nemotron-3.5-Decision-8B-BF16/snapshots/c335fa3a3bdd713ada7e8db0926be2b85e398682
                 - name: SERVED_MODEL_NAME
                   value: nemotron-decision
                 - name: HF_HUB_OFFLINE
