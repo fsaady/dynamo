@@ -520,6 +520,16 @@ class DecisionWorker:
 
     async def _execute(self, envelope, context, shutdown_event, tasks):
         request = envelope["request"]
+        read_kwargs = envelope.get("read_kwargs", {})
+        if not isinstance(read_kwargs, dict):
+            raise InvalidArgument("read_kwargs must be a JSON object")
+        native_options = {}
+        if read_kwargs:
+            try:
+                self.strategy.check_read_kwargs(read_kwargs)
+            except StructuredDecisionError as cause:
+                raise InvalidArgument(str(cause)) from cause
+            native_options["read_kwargs"] = read_kwargs
         if request["chat_template_kwargs"] or request["temperature"] != 1.0:
             raise InvalidArgument(
                 "native decisions require checkpoint-owned prompting and calibration"
@@ -559,6 +569,7 @@ class DecisionWorker:
                 priority=0,
                 cache_salt=uuid.uuid4().hex,
                 trace_headers=context.trace_headers(),
+                **native_options,
             )
             return questions, reads
 
