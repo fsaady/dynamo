@@ -202,12 +202,15 @@ Set these Job container environment variables in
 | Variable | Value |
 | --- | --- |
 | `INFERENCE_URL` | `http://<selected-DGD-name>-frontend:8000` |
-| `TOKENIZER` | The selected checkpoint's snapshot path, matching the worker's `MODEL_NAME` |
+| `TOKENIZER` | `nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4` for GB300/RTX PRO 6000, or `nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16` for H100 |
+| `TOKENIZER_REVISION` | The matching precision's pinned revision from [Deploy](#deploy), passed as `--tokenizer-revision` |
 | `ARTIFACT_DIR` | A new directory under `/shared-model-cache/aiperf-artifacts/` for each run |
 
 The checked-in defaults select GB300 NVFP4. Run the benchmark client on a
 separate CPU node with an image supporting that node's architecture. It requires
-access to the shared cache for the tokenizer and saved results.
+access to the shared cache for the tokenizer and saved results. Tokenizer loading
+is offline and requires the download Job to have cached the selected repository
+and revision.
 
 Create the benchmark ConfigMap from the template, then run the Job:
 
