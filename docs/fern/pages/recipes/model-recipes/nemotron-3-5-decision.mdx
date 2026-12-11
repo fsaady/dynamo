@@ -46,11 +46,6 @@ decisions.
 
 ## Prerequisites
 
-<Warning>
-Experimental. The pinned image is private and includes per-request packing
-support. Configure image-pull credentials for your namespace before deploying.
-</Warning>
-
 <div data-sku="gb300">
 
 - One GB300 GPU.
@@ -71,8 +66,9 @@ support. Configure image-pull credentials for your namespace before deploying.
 
 - A [Dynamo Kubernetes installation](../../kubernetes/getting-started/quickstart.mdx)
   supporting `nvidia.com/v1beta1` and the selected runtime version.
-- Capacity for 16 CPU cores and 128Gi of memory per serving component, plus a
-  64Gi shared-memory volume and 64Gi of ephemeral storage per worker.
+- Capacity for 4 CPU cores and 8Gi of memory for the frontend, and 8 CPU cores
+  and 32Gi of memory for the worker. Each worker uses an 8Gi shared-memory volume
+  and requests 16Gi of ephemeral storage.
 - A namespace-local `shared-model-cache` PersistentVolumeClaim (PVC), accessible
   to the download Job and worker. The frontend retrieves metadata from the
   worker and does not mount the cache.
@@ -186,7 +182,7 @@ See the [decision API reference](../../reference/api/decision-apis.md) for the
 
 The [AIPerf Job](https://github.com/ai-dynamo/dynamo/blob/main/recipes/nemotron-3.5-decision/perf/perf.yaml)
 uses the template endpoint to send `/v1/systemone` requests. Each request contains
-one synthetic 4096-token state and eight four-choice questions. It runs 64 warmup
+one synthetic 4096-token state and **8 questions with 4 choices each**. It runs 64 warmup
 requests followed by 512 measured requests at concurrency 64. Each payload
 includes `read_kwargs.decision_attention_layout`, selecting packed mode by
 default.
@@ -196,20 +192,39 @@ is used only by the benchmark Job to construct HTTP requests. Model serving does
 not require this file. Change its layout value to select unpacked mode without
 restarting the server.
 
-Set these Job container environment variables in
-`recipes/nemotron-3.5-decision/perf/perf.yaml` before applying it:
+Use the benchmark settings for the selected target:
 
-| Variable | Value |
-| --- | --- |
-| `INFERENCE_URL` | `http://<selected-DGD-name>-frontend:8000` |
-| `TOKENIZER` | The selected checkpoint's Hugging Face repository from [Deploy](#deploy) |
-| `TOKENIZER_REVISION` | The same pinned checkpoint revision |
-| `ARTIFACT_DIR` | A new directory under `/shared-model-cache/aiperf-artifacts/` for each run |
+<div data-sku="gb300">
 
-The checked-in defaults select GB300 NVFP4. Run the benchmark client on a
-separate CPU node with an image supporting that node's architecture. It requires
-access to the shared cache for the tokenizer and saved results. The download Job
-must cache the selected tokenizer revision before benchmarking.
+```bash
+export TOKENIZER=nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4
+export TOKENIZER_REVISION=03bc2f39311ecac1e7d6d519a0cc2e3136371203
+```
+
+</div>
+
+<div data-sku="rtx6000-pro">
+
+```bash
+export TOKENIZER=nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4
+export TOKENIZER_REVISION=03bc2f39311ecac1e7d6d519a0cc2e3136371203
+```
+
+</div>
+
+<div data-sku="h100">
+
+```bash
+export TOKENIZER=nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16
+export TOKENIZER_REVISION=c335fa3a3bdd713ada7e8db0926be2b85e398682
+```
+
+</div>
+
+Run the benchmark client on a separate CPU node with an image supporting that
+node's architecture. It requires access to the shared cache for the tokenizer
+and saved results. The download Job must cache the selected tokenizer revision
+before benchmarking.
 
 Create the benchmark ConfigMap from the template, then run the Job:
 
@@ -217,8 +232,11 @@ Create the benchmark ConfigMap from the template, then run the Job:
 kubectl create configmap nemotron-decision-aiperf-config -n "$NAMESPACE" \
   --from-file=recipes/nemotron-3.5-decision/perf/payload_q8_c4.j2 \
   --dry-run=client -o yaml | kubectl apply -n "$NAMESPACE" -f -
-kubectl apply -n "$NAMESPACE" \
-  -f recipes/nemotron-3.5-decision/perf/perf.yaml
+kubectl set env --local -f recipes/nemotron-3.5-decision/perf/perf.yaml \
+  INFERENCE_URL="http://${DGD}-frontend:8000" \
+  TOKENIZER="$TOKENIZER" TOKENIZER_REVISION="$TOKENIZER_REVISION" \
+  ARTIFACT_DIR="/shared-model-cache/aiperf-artifacts/nemotron-decision/$DGD/$(date -u +%Y%m%dT%H%M%SZ)" \
+  -o yaml | kubectl apply -n "$NAMESPACE" -f -
 kubectl wait -n "$NAMESPACE" --for=condition=complete \
   job/nemotron-decision-aiperf --timeout=2400s
 kubectl logs -n "$NAMESPACE" job/nemotron-decision-aiperf
@@ -273,7 +291,7 @@ name and update the benchmark's `INFERENCE_URL` to match.
 
 #### Per-Request Override
 
-The pinned image supports an optional top-level `read_kwargs` object on both
+The release image supports an optional top-level `read_kwargs` object on both
 `/v1/decisions` and `/v1/systemone`. A request's
 `read_kwargs.decision_attention_layout` overrides the serve-level default for
 that request only. Other requests keep their own options or the server default.
@@ -316,7 +334,7 @@ to the System One request body using its `state` and named `questions` schema.
 The worker validates the options and rejects unsupported keys or layout values.
 
 This feature requires Dynamo request-option forwarding as well as native vLLM
-support. Both are included in the pinned image.
+support. Both are included in the release image.
 
 To benchmark both modes against one deployment, change the layout in
 `perf/payload_q8_c4.j2` between `state_sees_no_questions` (packed) and
@@ -324,18 +342,18 @@ To benchmark both modes against one deployment, change the layout in
 the command above. Keep the state, questions, concurrency, and server settings
 unchanged.
 
-Use a fresh `ARTIFACT_DIR` for each GPU, precision, and packing mode. Delete the
-completed benchmark Job before recreating it because Job specs are immutable.
+Delete the completed benchmark Job before recreating it because Job specs are
+immutable.
 
 ## Expected Performance
 
 ### Reference Measurements
 
-The table reports **measured reference performance**, using Dynamo `1.8.0`,
-vLLM `0.35.0rc1.dev154+g27fe0d9d6`, and AIPerf `0.13.0`. Each point used one GPU,
-one aggregated worker (TP1), concurrency **64**, a **4096-token state**, **8 × 4-choice questions**
+Each point used AIPerf `0.13.0`, one GPU,
+one aggregated worker (TP1), concurrency **64**, a **4096-token state**, **8 questions with 4 choices each**
 per request, **64 warmups**, and **512 measured requests**.
-All 512 measured requests succeeded at every point.
+All 512 measured requests succeeded at every point. Batch-invariant mode and
+prefix caching were disabled.
 
 <table className="dynamo-variant-table">
 <thead>
@@ -350,7 +368,6 @@ All 512 measured requests succeeded at every point.
 <tr data-highlight-sku="h100"><td>H100</td><td>BF16</td><td>Unpacked</td><td>8.78</td></tr>
 </tbody>
 </table>
-
 
 ## Notes
 

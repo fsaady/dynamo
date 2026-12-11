@@ -1,8 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Before publishing, replace this private test image with a public release
-# that includes Dynamo per-request decision forwarding, pinned by version and digest.
 # Configure target GPU scheduling in a private cluster overlay.
 
 apiVersion: nvidia.com/v1beta1
@@ -19,7 +17,7 @@ spec:
         spec:
           containers:
             - name: main
-              image: nvcr.io/nvstaging/nim/dynamo-nemotron-decision:1.8.0-request-packing-20261208-01@sha256:88cc6c0b408ea0e0bad4d02da96abe013101145f4e0c4accb894bfaaf37fc705
+              image: nvcr.io/nvidia/ai-dynamo/vllm-runtime:1.7.1-nemotron-3.5-decision-8b-post.1
               imagePullPolicy: IfNotPresent
               command:
                 - python3
@@ -47,18 +45,18 @@ spec:
                   containerPort: 8000
               resources:
                 requests:
-                  cpu: '16'
-                  memory: 128Gi
+                  cpu: '4'
+                  memory: 8Gi
       minAvailable: 1
     - name: Worker
       type: worker
       replicas: 1
-      sharedMemorySize: 64Gi
+      sharedMemorySize: 8Gi
       podTemplate:
         spec:
           containers:
             - name: main
-              image: nvcr.io/nvstaging/nim/dynamo-nemotron-decision:1.8.0-request-packing-20261208-01@sha256:88cc6c0b408ea0e0bad4d02da96abe013101145f4e0c4accb894bfaaf37fc705
+              image: nvcr.io/nvidia/ai-dynamo/vllm-runtime:1.7.1-nemotron-3.5-decision-8b-post.1
               imagePullPolicy: IfNotPresent
               securityContext:
                 runAsUser: 0
@@ -114,10 +112,10 @@ spec:
                   value: zmq
               resources:
                 requests:
-                  cpu: '16'
-                  memory: 128Gi
+                  cpu: '8'
+                  memory: 32Gi
                   nvidia.com/gpu: '1'
-                  ephemeral-storage: 64Gi
+                  ephemeral-storage: 16Gi
                 limits:
                   nvidia.com/gpu: '1'
               volumeMounts:

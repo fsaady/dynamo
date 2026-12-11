@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Create nemotron-decision-aiperf-config from payload_q8_c4.j2 before running.
-# Select INFERENCE_URL, TOKENIZER, TOKENIZER_REVISION, and a fresh ARTIFACT_DIR.
+# Set INFERENCE_URL, TOKENIZER, TOKENIZER_REVISION, and ARTIFACT_DIR with
+# kubectl set env --local using the selected target in the recipe documentation.
 
 apiVersion: batch/v1
 kind: Job
@@ -65,15 +66,15 @@ spec:
             - name: TARGET_MODEL
               value: nemotron-decision
             - name: TOKENIZER
-              value: nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4
+              value: ""
             - name: TOKENIZER_REVISION
-              value: 03bc2f39311ecac1e7d6d519a0cc2e3136371203
+              value: ""
             - name: INFERENCE_URL
-              value: http://nemotron-decision-vllm-gb300-agg-frontend:8000
+              value: ""
             - name: CONCURRENCY
               value: '64'
             - name: ARTIFACT_DIR
-              value: /shared-model-cache/aiperf-artifacts/nemotron-decision/gb300-nvfp4-packed
+              value: ""
             - name: HF_HOME
               value: /shared-model-cache
             - name: HF_HUB_OFFLINE
